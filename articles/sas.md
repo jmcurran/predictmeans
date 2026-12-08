@@ -1,0 +1,146 @@
+# Matching SAS PROC MIXED
+
+predictmeans can give the numbers SAS PROC MIXED gives for the same
+model; its defaults are chosen on evidence, not to match SAS. This page
+shows which arguments correspond to which SAS options, and what has been
+checked.
+
+## Options
+
+| SAS PROC MIXED | predictmeans |
+|----|----|
+| `METHOD=REML` | `lmer(..., REML = TRUE)`, [`lme()`](https://rdrr.io/pkg/nlme/man/lme.html), [`gls()`](https://rdrr.io/pkg/nlme/man/gls.html) (the defaults) |
+| `LSMEANS / DIFF CL` | [`predictmeans()`](https://dongwenluo.github.io/predictmeans/reference/predictmeans.md): `$means`, `$pairs` |
+| `LSMEANS / OM` | `weights = "proportional"` |
+| `LSMEANS / ADJUST=TUKEY ADJDFE=ROW`, `SIMULATE` | `adj = "tukey"`, `"mvt"` (each pair’s own df; SAS’s default `ADJDFE=SOURCE` uses the term’s F-test df) |
+| NOTE: “Estimated G matrix is not positive definite” | a message about a singular fit; `settings$singular` |
+| `ESTIMATE`, `CONTRAST` | [`contrastmeans()`](https://dongwenluo.github.io/predictmeans/reference/contrastmeans.md), [`pm_joint()`](https://dongwenluo.github.io/predictmeans/reference/pm_joint.md) |
+| `DDFM=CONTAIN` | `df_method = "containment"` |
+| `DDFM=BETWITHIN` | `df_method = "between-within"` (`lmer`, `lme`, `gls`) |
+| `DDFM=SATTERTHWAITE` | `df_method = "Satterthwaite"` (`lmer`, `lme`, `gls`) |
+| `DDFM=KR` | `df_method = "Kenward-Roger"` (`lmer`, `lme`, `gls`; the default for REML `lmer`) |
+| `REPEATED / TYPE=UN SUBJECT=` | `gls(..., correlation = corSymm(), weights = varIdent())` |
+| `EMPIRICAL` | `vcov = "HC0"` (or `"HC3"`, `~ cluster`; `lm`/`glm`) |
+
+`df_method = "Kenward-Roger"` (the default for REML `lmer` fits) is
+Kenward–Roger as SAS computes it, with the *observed* information of the
+variance parameters; pbkrtest and emmeans use the *expected* information
+(`df_method = "KR-expected"`). They agree in balanced designs. With
+missing data they can differ: for the split plot below with one whole
+plot missing, the Kenward–Roger df of a whole-plot comparison are 8.35
+with `"Kenward-Roger"` (and in SAS) and 9.25 with `"KR-expected"`.
+predictmeans uses the observed information because it stays valid with
+missing values (Kenward and Molenberghs 1998); in simulations it kept
+the 5% level where the expected information rejected 8.5% of true
+hypotheses.
+
+``` r
+
+library(predictmeans)
+Oats <- as.data.frame(nlme::Oats)
+Oats$nitro <- factor(Oats$nitro)
+oats_wp <- droplevels(subset(Oats, !(Block == "I" & Variety == "Golden Rain")))
+fm <- lmer(yield ~ Variety * nitro + (1 | Block/Variety), data = oats_wp)
+dfs <- sapply(c("containment", "between-within", "Satterthwaite", "Kenward-Roger", "KR-expected"),
+              function(m) predictmeans(fm, "Variety", df_method = m)$pairs$df)
+rownames(dfs) <- c("Golden Rain - Marvellous", "Golden Rain - Victory", "Marvellous - Victory")
+round(dfs, 2)
+#>                          containment between-within Satterthwaite Kenward-Roger
+#> Golden Rain - Marvellous           9              9          8.35          8.35
+#> Golden Rain - Victory              9              9          8.35          8.35
+#> Marvellous - Victory               9              9          8.10          8.10
+#>                          KR-expected
+#> Golden Rain - Marvellous        9.25
+#> Golden Rain - Victory           9.25
+#> Marvellous - Victory            9.01
+```
+
+The SAS values for these pairs are, in the same order: containment 9, 9,
+9; between-within 9, 9, 9; Satterthwaite 8.35, 8.35, 8.10 (as here);
+Kenward–Roger 8.35, 8.35, 8.10.
+
+## Harvey’s LS-means example
+
+Harvey’s steer data (`data(harvey_lsmeans)`, from the agridat package)
+are the classic example of least-squares means: average daily gain of 65
+steers from 9 sires in 3 lines, with age of dam (3 classes) and weaning
+age as a covariate. Nothing is balanced: sires have 3 to 13 steers, and
+lines and age-of-dam classes are crossed unevenly. The SAS program is
+
+    proc mixed method=reml;
+      class line sire damage;
+      model adg = line damage weanage / ddfm=kr;
+      random sire(line);
+      lsmeans line damage / cl diff;
+
+``` r
+
+data(harvey_lsmeans)
+fh <- lmer(adg ~ line + damage + weanage + (1 | line:sire), data = harvey_lsmeans)
+anova(fh)
+#> Analysis of Deviance Table (Type III Wald F tests with Kenward-Roger df)
+#> 
+#> Response: adg
+#>                   F Df Df.res    Pr(>F)    
+#> (Intercept) 43.0524  1 58.914 1.497e-08 ***
+#> line         0.2237  2  6.903   0.80515    
+#> damage       1.0241  2 55.826   0.36575    
+#> weanage      2.9993  1 58.999   0.08853 .  
+#> ---
+#> Signif. codes:  0 '***' 0.001 '**' 0.01 '*' 0.05 '.' 0.1 ' ' 1
+#> 
+#> Advice:
+#> i Unbalanced data: Type III tests compare equally weighted cell means
+#>   (contrasts as sum-to-zero), meaningful with an interaction present. With
+#>   no interaction, Type II tests of main effects are more powerful.
+ph <- predictmeans(fh, "line", pairwise = TRUE)
+ph$means[, c("line", "weanage", "estimate", "std.error", "df")]
+#>   line  weanage estimate  std.error       df
+#> 1   L1 176.6462 2.435966 0.08922062 6.663217
+#> 2   L2 176.6462 2.497607 0.11207502 7.366029
+#> 3   L3 176.6462 2.402903 0.07891465 7.128694
+ph$pairs[, c("level1", "level2", "estimate", "std.error", "df", "p.value")]
+#>   level1 level2    estimate std.error       df   p.value
+#> 1     L1     L2 -0.06164155 0.1419981 6.895377 0.6774736
+#> 2     L1     L3  0.03306276 0.1162595 6.229064 0.7853319
+#> 3     L2     L3  0.09470431 0.1415601 8.085918 0.5221313
+```
+
+The covariate is held at its mean (176.6 days), as in SAS’s `LSMEANS`.
+Line means are compared with the sires as the error: about 7 df from 9
+sires in 3 lines, not the 59 residual df. The F tests, LS-means,
+differences and their Kenward–Roger df are those of SAS
+(`dev/sas/pm-reference-agridat.sas`; SAS gives line means 2.4360,
+2.4976, 2.4029 with 6.67, 7.37, 7.13 df), checked in
+`tests/testthat/test-sas-agridat.R` together with `yates_missing`
+(missing plots) and `john_alpha` (an alpha lattice).
+
+## What was checked
+
+The SAS program `dev/sas/pm-reference.sas` (in the package sources) fits
+four data sets — Yates’ oats split plot, the same with one sub-plot
+missing, with one whole plot missing, and a repeated-measures trial with
+an unstructured covariance — with the four `DDFM` methods: 16 PROC MIXED
+runs. Their output was compared with predictmeans value by value
+(`dev/sas/compare-sas.R`): every variance component, LS-mean, difference
+(estimate, SE, df, limits) and Type 3 F test with its df agrees with
+what SAS prints, to its last digit, except LS-mean SEs that differ by
+about 2e-5 (relative) where the two programs stop their REML iterations.
+
+Other real SAS runs (scripts and output in `dev/sas/`) check
+Tukey–Kramer adjusted p-values and limits with `ADJDFE=ROW`
+(`tests/testthat/test-sas-adjust.R`), Kenward–Roger for AR(1) with
+missing values (`DDFM=KR(FIRSTORDER)`, `test-sas-ar1.R`), covariance
+parameters and `COVTEST` standard errors (`test-sas-reference.R`) and
+Type III tests with an empty cell (`test-anova-empty.R`).
+
+## Genstat
+
+Genstat 23.1 runs (`dev/genstat/`) are the reference for REML with
+`df_method = "KR-average"` (variance components, Wald tests and their
+df, means and SEDs), for
+[`varcomp()`](https://dongwenluo.github.io/predictmeans/reference/varcomp.md)
+standard errors, for the means over an empty cell, and for `aov` models
+with `Error()` and missing values (Genstat’s estimated missing values,
+stratum mean squares and means):
+`tests/testthat/test-genstat-reference.R` and `test-aov-missing.R`.
